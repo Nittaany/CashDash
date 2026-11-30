@@ -1,8 +1,9 @@
 /**
  * Mailer service adapter
- * - In production with RESEND_API_KEY: sends real emails via Resend HTTPS API
- * - In dev/test without RESEND_API_KEY: uses mock transport (no external deps)
+ * - In production with EMAIL_USER + EMAIL_APP_PASSWORD: sends real emails via Gmail SMTP
+ * - In dev/test without SMTP credentials: uses mock transport (no external network calls)
  */
+import nodemailer from "nodemailer";
 
 // Lazy-load env to avoid circular dependency during test setup
 let _env = null;
@@ -13,7 +14,36 @@ function getEnv() {
   return _env;
 }
 
-// Mock transport for tests and dev without RESEND_API_KEY
+let cachedTransporter = null;
+let cachedTransportKey = null;
+
+function getTransporter(env) {
+  const port = env.SMTP_PORT || 587;
+  const pass = env.EMAIL_APP_PASSWORD.replace(/\s+/g, "");
+  const key = `${env.EMAIL_USER}:${port}`;
+
+  if (cachedTransporter && cachedTransportKey === key) {
+    return cachedTransporter;
+  }
+
+  cachedTransporter = nodemailer.createTransport({
+    host: "smtp.gmail.com",
+    port,
+    secure: port === 465, // true for 465 (SSL/TLS), false for 587 (STARTTLS)
+    auth: {
+      user: env.EMAIL_USER,
+      pass
+    },
+    connectionTimeout: 10_000,
+    greetingTimeout: 10_000,
+    socketTimeout: 15_000
+  });
+  cachedTransportKey = key;
+
+  return cachedTransporter;
+}
+
+// Mock transport for tests and dev without SMTP credentials
 const mockTransport = {
   sentEmails: [],
   async send(to, subject, html) {
@@ -26,27 +56,73 @@ const mockTransport = {
   }
 };
 
-// Export for test mocking
 export { mockTransport };
 
+function renderEmailTemplate({ title, heading, intro, expiryNote, ctaLabel, ctaUrl, footer }) {
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>${title}</title>
+</head>
+<body style="margin:0;padding:0;background-color:#0b0f14;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;color:#e5e7eb;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="padding:32px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="max-width:520px;background-color:#111827;border:1px solid #1f2937;border-radius:12px;overflow:hidden;">
+          <tr>
+            <td style="padding:22px 28px;border-bottom:1px solid #1f2937;">
+              <strong style="font-size:18px;letter-spacing:0.3px;color:#10b981;">CashDash</strong>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:28px;">
+              <h2 style="margin:0 0 14px;font-size:20px;color:#f9fafb;">${heading}</h2>
+              <p style="margin:0 0 12px;font-size:15px;line-height:1.6;color:#d1d5db;">${intro}</p>
+              <p style="margin:0 0 24px;font-size:14px;line-height:1.6;color:#9ca3af;">${expiryNote}</p>
+              <div style="margin:0 0 24px;">
+                <a href="${ctaUrl}" style="display:inline-block;padding:12px 22px;background-color:#10b981;color:#052e16;font-weight:600;font-size:14px;text-decoration:none;border-radius:8px;">
+                  ${ctaLabel}
+                </a>
+              </div>
+              <p style="margin:0;font-size:12px;line-height:1.5;color:#9ca3af;word-break:break-all;">
+                Or copy and paste this link into your browser:<br />
+                <a href="${ctaUrl}" style="color:#34d399;">${ctaUrl}</a>
+              </p>
+            </td>
+          </tr>
+          <tr>
+            <td style="padding:16px 28px;background-color:#0d131d;border-top:1px solid #1f2937;font-size:12px;color:#6b7280;">
+              ${footer}
+            </td>
+          </tr>
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>`;
+}
+
 /**
- * Send email via Resend API or mock transport
+ * Send email via Gmail SMTP or mock transport
  * @param {string} to - Recipient email
  * @param {string} subject - Email subject
  * @param {string} html - HTML body
+ * @param {string} [text] - Plain-text fallback
  * @returns {Promise<{ id?: string, mock?: boolean }>}
  */
-async function sendEmail(to, subject, html) {
+async function sendEmail(to, subject, html, text) {
   const env = await getEnv();
-  const resendKey = env.RESEND_API_KEY;
-  const mailFrom = env.MAIL_FROM;
+  const hasSmtpConfig = Boolean(env.EMAIL_USER && env.EMAIL_APP_PASSWORD);
 
   if (env.NODE_ENV === "test") {
     await mockTransport.send(to, subject, html);
     return { mock: true };
   }
 
-  if (!resendKey) {
+  if (!hasSmtpConfig) {
     if (env.NODE_ENV === "production") {
       throw new Error("Email delivery is not configured");
     }
@@ -55,29 +131,23 @@ async function sendEmail(to, subject, html) {
     return { mock: true };
   }
 
-  // Send via Resend HTTPS API (Node 22 built-in fetch)
-  const response = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      "Authorization": `Bearer ${resendKey}`,
-      "Content-Type": "application/json"
-    },
-    body: JSON.stringify({
-      from: mailFrom,
-      to: [to],
+  const from = env.MAIL_FROM || `CashDash <${env.EMAIL_USER}>`;
+  const transporter = getTransporter(env);
+
+  try {
+    const info = await transporter.sendMail({
+      from,
+      to,
       subject,
-      html
-    })
-  });
-
-  if (!response.ok) {
-    // Log status only, never the response body which might contain sensitive info
-    console.error(`[MAILER] Resend error: ${response.status}`);
-    throw new Error(`Email send failed: ${response.status}`);
+      html,
+      text
+    });
+    return { id: info.messageId };
+  } catch (err) {
+    // Log error code only, never credentials or recipient email
+    console.error(`[MAILER] Gmail SMTP error: ${err.code || err.responseCode || "UNKNOWN"}`);
+    throw new Error(`Email send failed: ${err.code || err.responseCode || "SMTP_ERROR"}`);
   }
-
-  const data = await response.json();
-  return { id: data.id };
 }
 
 /**
@@ -89,17 +159,20 @@ async function sendEmail(to, subject, html) {
 export async function sendPasswordResetEmail(email, token) {
   const env = await getEnv();
   const resetUrl = `${env.primaryClientUrl}/reset-password?token=${encodeURIComponent(token)}`;
-  
-  const subject = "CashDash - Password Reset Request";
-  const html = `
-    <h2>Password Reset Request</h2>
-    <p>You requested a password reset for your CashDash account.</p>
-    <p>Click the link below to reset your password. This link expires in 15 minutes.</p>
-    <p><a href="${resetUrl}">${resetUrl}</a></p>
-    <p>If you did not request this, you can safely ignore this email.</p>
-  `;
 
-  await sendEmail(email, subject, html);
+  const subject = "CashDash - Password Reset Request";
+  const html = renderEmailTemplate({
+    title: subject,
+    heading: "Password Reset Request",
+    intro: "You requested a password reset for your CashDash account.",
+    expiryNote: "Click the button below to choose a new password. This link expires in 15 minutes.",
+    ctaLabel: "Reset Password",
+    ctaUrl: resetUrl,
+    footer: "If you did not request this, you can safely ignore this email."
+  });
+  const text = `Password Reset Request\n\nReset your CashDash password (expires in 15 minutes):\n${resetUrl}\n\nIf you did not request this, ignore this email.`;
+
+  await sendEmail(email, subject, html, text);
   return true;
 }
 
@@ -112,16 +185,19 @@ export async function sendPasswordResetEmail(email, token) {
 export async function sendVerificationEmail(email, token) {
   const env = await getEnv();
   const verifyUrl = `${env.primaryClientUrl}/verify-email?token=${encodeURIComponent(token)}`;
-  
-  const subject = "CashDash - Verify Your Email";
-  const html = `
-    <h2>Welcome to CashDash!</h2>
-    <p>Please verify your email address to complete your registration.</p>
-    <p>Click the link below to verify. This link expires in 24 hours.</p>
-    <p><a href="${verifyUrl}">${verifyUrl}</a></p>
-    <p>If you did not create an account, you can safely ignore this email.</p>
-  `;
 
-  await sendEmail(email, subject, html);
+  const subject = "CashDash - Verify Your Email";
+  const html = renderEmailTemplate({
+    title: subject,
+    heading: "Welcome to CashDash!",
+    intro: "Please verify your email address to complete your registration.",
+    expiryNote: "Click the button below to confirm your account. This link expires in 24 hours.",
+    ctaLabel: "Verify Email Address",
+    ctaUrl: verifyUrl,
+    footer: "If you did not create an account, you can safely ignore this email."
+  });
+  const text = `Welcome to CashDash!\n\nVerify your email (expires in 24 hours):\n${verifyUrl}\n\nIf you did not create an account, ignore this email.`;
+
+  await sendEmail(email, subject, html, text);
   return true;
 }

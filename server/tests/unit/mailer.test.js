@@ -14,7 +14,8 @@ describe("production mail delivery", () => {
     vi.doMock("../../src/config/env.js", () => ({
       env: {
         NODE_ENV: "production",
-        RESEND_API_KEY: undefined,
+        EMAIL_USER: undefined,
+        EMAIL_APP_PASSWORD: undefined,
         MAIL_FROM: "CashDash <no-reply@example.com>",
         primaryClientUrl: "https://cashdash.example.com"
       }

@@ -57,9 +57,14 @@ const envSchema = z.object({
   TRUST_PROXY: z.coerce.number().int().min(0).default(1),
   COOKIE_SECURE: z.enum(["true", "false"]).default("false").transform((v) => v === "true"),
   COOKIE_SAMESITE: z.enum(["strict", "lax", "none"]).default("lax"),
-  // Optional Resend mailer config
-  RESEND_API_KEY: z.string().min(1).optional(),
-  MAIL_FROM: z.string().default("CashDash <onboarding@resend.dev>"),
+  // Optional Gmail SMTP mailer config
+  EMAIL_USER: z.email().optional(),
+  EMAIL_APP_PASSWORD: z.string().trim().min(16).optional(),
+  SMTP_PORT: z.coerce.number().int().refine((p) => p === 465 || p === 587, {
+    message: "SMTP_PORT must be 465 or 587"
+  }).default(587),
+  MAIL_FROM: z.string().min(1).optional(),
+  // Optional Google/GitHub OAuth config
   GOOGLE_CLIENT_ID: z.string().min(1).optional(),
   GOOGLE_CLIENT_SECRET: z.string().min(1).optional(),
   GITHUB_CLIENT_ID: z.string().min(1).optional(),
@@ -68,15 +73,24 @@ const envSchema = z.object({
   // Email verification toggle (default false in dev/test, enable in production)
   REQUIRE_EMAIL_VERIFICATION: z.enum(["true", "false"]).default("false").transform((v) => v === "true")
 }).superRefine((config, context) => {
+  if (Boolean(config.EMAIL_USER) !== Boolean(config.EMAIL_APP_PASSWORD)) {
+    context.addIssue({
+      code: "custom",
+      path: [config.EMAIL_USER ? "EMAIL_APP_PASSWORD" : "EMAIL_USER"],
+      message: "EMAIL_USER and EMAIL_APP_PASSWORD must be configured together"
+    });
+  }
+
+  const smtpConfigured = Boolean(config.EMAIL_USER && config.EMAIL_APP_PASSWORD);
   if (
     config.NODE_ENV === "production" &&
     config.REQUIRE_EMAIL_VERIFICATION &&
-    !config.RESEND_API_KEY
+    !smtpConfigured
   ) {
     context.addIssue({
       code: "custom",
-      path: ["RESEND_API_KEY"],
-      message: "RESEND_API_KEY is required when production email verification is enabled"
+      path: ["EMAIL_USER"],
+      message: "EMAIL_USER and EMAIL_APP_PASSWORD are required when production email verification is enabled"
     });
   }
 

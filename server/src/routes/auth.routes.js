@@ -354,7 +354,7 @@ router.post(
       });
 
       // Send verification email
-      await sendVerificationEmail(email, verifyToken);
+      await sendVerificationEmailWithoutLeakingRecipient(email, verifyToken);
 
       const accessToken = generateAccessToken(user);
       const refreshToken = generateRefreshToken(user);
