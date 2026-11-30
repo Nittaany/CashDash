@@ -1,9 +1,15 @@
 /**
  * Mailer service adapter
- * - In production with EMAIL_USER + EMAIL_APP_PASSWORD: sends real emails via Gmail SMTP
- * - In dev/test without SMTP credentials: uses mock transport (no external network calls)
+ * - Active (Render Free): Brevo v3 HTTPS API (port 443) using EMAIL_USER + BREVO_API_KEY
+ * - Standby (Oracle Cloud): Gmail SMTP via Nodemailer (commented out below)
+ * - Dev/Test without credentials: mock transport (no external network calls)
  */
-import nodemailer from "nodemailer";
+
+// --- Oracle Cloud / Gmail SMTP (uncomment when migrating off Render Free) ---
+// import nodemailer from "nodemailer";
+
+const BREVO_API_URL = "https://api.brevo.com/v3/smtp/email";
+const REQUEST_TIMEOUT_MS = 10_000;
 
 // Lazy-load env to avoid circular dependency during test setup
 let _env = null;
@@ -14,36 +20,37 @@ function getEnv() {
   return _env;
 }
 
-let cachedTransporter = null;
-let cachedTransportKey = null;
+// --- Oracle Cloud / Gmail SMTP transporter (uncomment when switching back) ---
+// let cachedTransporter = null;
+// let cachedTransportKey = null;
+//
+// function getTransporter(env) {
+//   const port = env.SMTP_PORT || 587;
+//   const pass = env.EMAIL_APP_PASSWORD.replace(/\s+/g, "");
+//   const key = `${env.EMAIL_USER}:${port}`;
+//
+//   if (cachedTransporter && cachedTransportKey === key) {
+//     return cachedTransporter;
+//   }
+//
+//   cachedTransporter = nodemailer.createTransport({
+//     host: "smtp.gmail.com",
+//     port,
+//     secure: port === 465, // true for 465 (SSL/TLS), false for 587 (STARTTLS)
+//     auth: {
+//       user: env.EMAIL_USER,
+//       pass
+//     },
+//     connectionTimeout: 10_000,
+//     greetingTimeout: 10_000,
+//     socketTimeout: 15_000
+//   });
+//   cachedTransportKey = key;
+//
+//   return cachedTransporter;
+// }
 
-function getTransporter(env) {
-  const port = env.SMTP_PORT || 587;
-  const pass = env.EMAIL_APP_PASSWORD.replace(/\s+/g, "");
-  const key = `${env.EMAIL_USER}:${port}`;
-
-  if (cachedTransporter && cachedTransportKey === key) {
-    return cachedTransporter;
-  }
-
-  cachedTransporter = nodemailer.createTransport({
-    host: "smtp.gmail.com",
-    port,
-    secure: port === 465, // true for 465 (SSL/TLS), false for 587 (STARTTLS)
-    auth: {
-      user: env.EMAIL_USER,
-      pass
-    },
-    connectionTimeout: 10_000,
-    greetingTimeout: 10_000,
-    socketTimeout: 15_000
-  });
-  cachedTransportKey = key;
-
-  return cachedTransporter;
-}
-
-// Mock transport for tests and dev without SMTP credentials
+// Mock transport for tests and dev without mail credentials
 const mockTransport = {
   sentEmails: [],
   async send(to, subject, html) {
@@ -106,7 +113,7 @@ function renderEmailTemplate({ title, heading, intro, expiryNote, ctaLabel, ctaU
 }
 
 /**
- * Send email via Gmail SMTP or mock transport
+ * Send email via Brevo HTTPS API or mock transport
  * @param {string} to - Recipient email
  * @param {string} subject - Email subject
  * @param {string} html - HTML body
@@ -115,14 +122,17 @@ function renderEmailTemplate({ title, heading, intro, expiryNote, ctaLabel, ctaU
  */
 async function sendEmail(to, subject, html, text) {
   const env = await getEnv();
-  const hasSmtpConfig = Boolean(env.EMAIL_USER && env.EMAIL_APP_PASSWORD);
 
   if (env.NODE_ENV === "test") {
     await mockTransport.send(to, subject, html);
     return { mock: true };
   }
 
-  if (!hasSmtpConfig) {
+  // --- Active: Brevo v3 HTTPS API ---
+  const apiKey = env.BREVO_API_KEY?.trim();
+  const senderEmail = env.EMAIL_USER?.trim();
+
+  if (!apiKey || !senderEmail) {
     if (env.NODE_ENV === "production") {
       throw new Error("Email delivery is not configured");
     }
@@ -131,23 +141,65 @@ async function sendEmail(to, subject, html, text) {
     return { mock: true };
   }
 
-  const from = env.MAIL_FROM || `CashDash <${env.EMAIL_USER}>`;
-  const transporter = getTransporter(env);
-
+  let response;
   try {
-    const info = await transporter.sendMail({
-      from,
-      to,
-      subject,
-      html,
-      text
+    response = await fetch(BREVO_API_URL, {
+      method: "POST",
+      headers: {
+        "accept": "application/json",
+        "api-key": apiKey,
+        "content-type": "application/json"
+      },
+      body: JSON.stringify({
+        sender: { name: "CashDash", email: senderEmail },
+        to: [{ email: to }],
+        subject,
+        htmlContent: html,
+        ...(text ? { textContent: text } : {})
+      }),
+      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS)
     });
-    return { id: info.messageId };
   } catch (err) {
-    // Log error code only, never credentials or recipient email
-    console.error(`[MAILER] Gmail SMTP error: ${err.code || err.responseCode || "UNKNOWN"}`);
-    throw new Error(`Email send failed: ${err.code || err.responseCode || "SMTP_ERROR"}`);
+    console.error(`[MAILER] Brevo network error: ${err.name || "UNKNOWN"}`);
+    throw new Error(`Email send failed: ${err.name || "NETWORK_ERROR"}`);
   }
+
+  if (!response.ok) {
+    console.error(`[MAILER] Brevo error: ${response.status}`);
+    throw new Error(`Email send failed: ${response.status}`);
+  }
+
+  const data = await response.json().catch(() => ({}));
+  return { id: data.messageId };
+
+  // --- Standby (Oracle Cloud): Gmail SMTP via Nodemailer ---
+  // const hasSmtpConfig = Boolean(env.EMAIL_USER && env.EMAIL_APP_PASSWORD);
+  //
+  // if (!hasSmtpConfig) {
+  //   if (env.NODE_ENV === "production") {
+  //     throw new Error("Email delivery is not configured");
+  //   }
+  //
+  //   await mockTransport.send(to, subject, html);
+  //   return { mock: true };
+  // }
+  //
+  // const from = env.MAIL_FROM || `CashDash <${env.EMAIL_USER}>`;
+  // const transporter = getTransporter(env);
+  //
+  // try {
+  //   const info = await transporter.sendMail({
+  //     from,
+  //     to,
+  //     subject,
+  //     html,
+  //     text
+  //   });
+  //   return { id: info.messageId };
+  // } catch (err) {
+  //   console.error(`[MAILER] Gmail SMTP error: ${err.code || err.responseCode || "UNKNOWN"}`);
+  //   throw new Error(`Email send failed: ${err.code || err.responseCode || "SMTP_ERROR"}`);
+  // }
 }
 
 /**

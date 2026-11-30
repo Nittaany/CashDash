@@ -52,7 +52,7 @@ describe("CLIENT_URL validation", () => {
     expect(result?.success).toBe(false);
   });
 
-it("accepts production verification when real mail delivery is configured", () => {
+  it("accepts production verification when Brevo mail delivery is configured", () => {
     const result = envConfig.envSchema?.safeParse({
       MONGODB_URI: "mongodb://localhost:27017/cashdash",
       JWT_ACCESS_SECRET: "a".repeat(32),
@@ -61,21 +61,30 @@ it("accepts production verification when real mail delivery is configured", () =
       NODE_ENV: "production",
       REQUIRE_EMAIL_VERIFICATION: "true",
       EMAIL_USER: "cashdash@gmail.com",
-      EMAIL_APP_PASSWORD: "abcd efgh ijkl mnop"
+      BREVO_API_KEY: "xkeysib-test-api-key"
     });
 
     expect(result?.success).toBe(true);
   });
 
-  it("rejects partial Gmail SMTP credentials", () => {
-    const result = envConfig.envSchema?.safeParse({
+  it("rejects partial Brevo mailer credentials", () => {
+    const onlyEmail = envConfig.envSchema?.safeParse({
       MONGODB_URI: "mongodb://localhost:27017/cashdash",
       JWT_ACCESS_SECRET: "a".repeat(32),
       JWT_REFRESH_SECRET: "b".repeat(32),
       CLIENT_URL: "https://cashdash.example.com",
       EMAIL_USER: "cashdash@gmail.com"
     });
-    expect(result?.success).toBe(false);
+    const onlyApiKey = envConfig.envSchema?.safeParse({
+      MONGODB_URI: "mongodb://localhost:27017/cashdash",
+      JWT_ACCESS_SECRET: "a".repeat(32),
+      JWT_REFRESH_SECRET: "b".repeat(32),
+      CLIENT_URL: "https://cashdash.example.com",
+      BREVO_API_KEY: "xkeysib-test-api-key"
+    });
+
+    expect(onlyEmail?.success).toBe(false);
+    expect(onlyApiKey?.success).toBe(false);
   });
 
   it("rejects partial OAuth provider credentials", () => {
