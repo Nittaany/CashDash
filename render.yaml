@@ -22,9 +22,9 @@ services:
         sync: false
       - key: APP_URL
         sync: false
-      - key: RESEND_API_KEY
+      - key: BREVO_API_KEY
         sync: false
-      - key: MAIL_FROM
+      - key: EMAIL_USER
         sync: false
       - key: REQUIRE_EMAIL_VERIFICATION
         value: "true"

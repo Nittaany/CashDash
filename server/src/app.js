@@ -81,7 +81,7 @@ app.get("/api/health", (_request, response) => {
     status: "ok",
     db: states[mongoose.connection.readyState] ?? "unknown",
     uptimeSeconds: Math.floor(process.uptime()),
-    mailConfigured: Boolean(env.RESEND_API_KEY)
+    mailConfigured: Boolean(env.BREVO_API_KEY && env.EMAIL_USER)
   });
 });
 

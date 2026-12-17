@@ -5,7 +5,7 @@
 ![Node 22](https://img.shields.io/badge/node-22-brightgreen)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-> **TL;DR** — A personal wallet and group expense splitter handling NPR, INR, and USD with **integer money math** (no floating-point drift), **ACID transactions** for wallet operations, and **greedy debt simplification** that minimizes transfers. Built with React 19 + Express 5 + MongoDB, deployed on Vercel/Render/Atlas free tiers. Backed by **336 tests**, 4-job CI pipeline, and **0 secret leaks**.
+> **TL;DR** — A personal wallet and group expense splitter handling NPR, INR, and USD with **integer money math** (no floating-point drift), **ACID transactions** for wallet operations, and **greedy debt simplification** that minimizes transfers. Built with React 19 + Express 5 + MongoDB, deployed on Vercel/Render/Atlas free tiers. Backed by **339 tests (227 server at 89.4% statement coverage, 112 client)**, 4-job CI pipeline, and **0 secret leaks**.
 
 **[Live Demo](https://cash-dash-one.vercel.app)** — Click "Try Instant Demo" for a pre-seeded sandbox with 25 expenses and 10 groups (no signup, 2h auto-cleanup).
 
@@ -60,7 +60,7 @@ flowchart TB
   subgraph RENDER["🐳 RENDER · Docker container · Express 5 on Node 22"]
     subgraph PIPE["REQUEST PIPELINE"]
       direction LR
-      H["Helmet<br/>security headers"] --> C["CORS<br/>allowlist"] --> RL["Rate limit<br/>per route"] --> J["JSON parse<br/>10 kB cap"] --> CK["Cookie<br/>parse"] --> AV["authenticate JWT<br/>+ Zod validate"]
+      H["Helmet<br/>security headers"] --> ID["Request ID + Log"] --> C["CORS<br/>allowlist"] --> J["JSON parse<br/>10 kB"] --> CK["Cookie<br/>parse"] --> RL["Rate limit<br/>300/15m"] --> AV["Routes + JWT/Zod"]
     end
 
     subgraph ROUTES["ROUTES"]
@@ -75,7 +75,7 @@ flowchart TB
       direction LR
       S1["splitCalculator<br/>integer math only<br/>₹100.00 = 10000 paise<br/>÷ 3 → 3334 · 3333 · 3333"]
       S2["debtSimplifier<br/>net balance per user<br/>greedy matching<br/>fewest transfers"]
-      S3["mailer<br/>Resend API<br/>or mock transport<br/>in dev and test"]
+      S3["mailer<br/>Brevo v3 HTTPS API<br/>or mock transport<br/>in dev and test"]
     end
 
     ODM["Mongoose ODM<br/>session.withTransaction()"]
@@ -90,7 +90,7 @@ flowchart TB
     ST["settlements<br/>groupId indexed<br/>fromUser / toUser<br/>amountMinor"]
   end
 
-  RESEND["Resend API<br/>transactional email"]
+  BREVO["Brevo v3 HTTPS API<br/>transactional email"]
 
   BROWSER -->|"HTTPS · same-origin requests"| VERCEL
   VERCEL -->|"proxied request"| PIPE
@@ -98,7 +98,7 @@ flowchart TB
   ROUTES -->|"calls"| SERVICES
   ROUTES --> ODM
   ODM -->|"Mongoose"| ATLAS
-  S3 -.-> RESEND
+  S3 -.-> BREVO
 
   classDef client fill:#1d4ed8,stroke:#93c5fd,color:#ffffff
   classDef vercel fill:#334155,stroke:#cbd5e1,color:#ffffff
@@ -108,16 +108,16 @@ flowchart TB
   classDef ext fill:#475569,stroke:#cbd5e1,color:#ffffff,stroke-dasharray:4 3
   class AC,PG,CM,AP client
   class RW1,RW2 vercel
-  class H,C,RL,J,CK,AV,R1,R2,R3,R4,ODM api
+  class H,ID,C,J,CK,RL,AV,R1,R2,R3,R4,ODM api
   class S1,S2,S3 svc
   class U,PE,G,GE,ST db
-  class RESEND ext
+  class BREVO ext
 ```
 
 **How to read it**
 
 - **One origin for the browser.** The SPA only talks to Vercel. Vercel rewrites `/api/*` to Render, so the refresh-token cookie is first-party and survives Safari/Chrome third-party cookie blocking.
-- **Every request takes the same path.** Security headers, CORS allowlist, rate limit, body and cookie parsing, then JWT authentication and Zod validation, all before any route runs.
+- **Every request takes the same path.** Helmet security headers, request ID and logging, CORS allowlist, JSON parsing (10 kB), cookie parsing, rate limiting (300/15m), then routes with JWT authentication and Zod validation.
 - **Business logic is pure.** `splitCalculator` and `debtSimplifier` import nothing from the database layer, so they are unit-tested as plain functions.
 - **The replica set is deliberate.** MongoDB only supports multi-document transactions on a replica set, which is what keeps wallet debits and expense records consistent. TTL indexes delete demo data after 2 hours.
 
@@ -131,7 +131,7 @@ flowchart TB
 | **Backend**  | Node 22, Express 5, Mongoose 8, Zod 4                                  |
 | **Database** | MongoDB Atlas M0 (replica set for ACID transactions)                   |
 | **Auth**     | JWT (15min), HttpOnly refresh cookies (7d), Google/GitHub OAuth       |
-| **Email**    | Resend API (mock transport in dev/test)                                |
+| **Email**    | Brevo v3 HTTPS API (Node 22 native fetch; mock transport in dev/test) |
 | **DevOps**   | Docker multi-stage, GitHub Actions (4 jobs), Vercel, Render            |
 | **Testing**  | Vitest, Supertest, mongodb-memory-server                               |
 
@@ -144,8 +144,8 @@ The Render service requires real email delivery when production email verificati
 | Variable | Purpose |
 | :--- | :--- |
 | `REQUIRE_EMAIL_VERIFICATION=true` | Require verified email before password login or protected API access. Set in `render.yaml`. |
-| `RESEND_API_KEY` | Resend API credential. Required for production verification and password-recovery email. |
-| `MAIL_FROM` | Sender address verified with Resend. |
+| `BREVO_API_KEY` | Brevo v3 HTTPS API key (port 443; avoids Render Free outbound SMTP blocking). Required in production when email verification is enabled. |
+| `EMAIL_USER` | Verified sender email address in Brevo. |
 | `CLIENT_URL` | Allowed frontend origin(s), comma-separated and without trailing slashes. |
 | `APP_URL` | Public Vercel origin without a trailing slash; used for email and OAuth callback URLs. |
 | `GOOGLE_CLIENT_ID` / `GOOGLE_CLIENT_SECRET` | Optional Google OAuth application credentials; configure both or neither. |
@@ -178,15 +178,6 @@ https://<your-vercel-domain>/api/auth/oauth/github/callback
 
 `client/vercel.json` proxies `/api/*` to Render so callbacks and refresh cookies stay on the browser's first-party Vercel origin. OAuth sign-in requires a provider-verified email. Existing password accounts are never linked automatically by matching email; sign in first, then link Google or GitHub from Profile. In development and tests the mailer may use its mock transport; production never falls back to mock email.
 
-### Deployment checklist
-
-These authentication changes are on the local `fix/verified-email-signup` branch and have not been pushed or deployed. They will not affect the live app until the branch is integrated into `v2` and both services are deployed.
-
-- [ ] In Render, set `RESEND_API_KEY`, `MAIL_FROM`, `APP_URL`, and `CLIENT_URL`; keep `REQUIRE_EMAIL_VERIFICATION=true`. Verify the sender domain with Resend. Never put credential values in source control.
-- [ ] If enabling Google or GitHub, configure each provider's client ID and secret plus `OAUTH_STATE_SECRET` in Render, and register the callback URLs above in the provider console.
-- [ ] In Vercel, set `VITE_OAUTH_PROVIDERS` to the comma-separated names of the enabled providers (`google`, `github`, or both), then redeploy the client.
-- [ ] Push/integrate the feature branch into `v2`, then deploy the backend and frontend. Confirm verification, resend, and password-recovery email delivery using the production mail configuration.
-
 ---
 
 ## Engineering Challenges & Decisions
@@ -215,11 +206,11 @@ These authentication changes are on the local `fix/verified-email-signup` branch
 
 **Result:** Hard-refresh on any route stays logged in.
 
-### 4. Settlement Concurrency → Optimistic Locking
+### 4. Settlement Concurrency → Atomic Counter Write Conflict
 
 **Problem:** Two users settling same debt simultaneously could both succeed (double-pay).
 
-**Solution:** `Group.settlementVersion` counter + `$inc` inside transaction. MongoDB atomicity forces one to retry and fail.
+**Solution:** Incrementing `Group.settlementVersion` inside the MongoDB transaction forces a write conflict on concurrent settlements so one transaction retries and fails balance validation.
 
 **Result:** Concurrent settlement test confirms only one succeeds.
 
@@ -231,9 +222,25 @@ These authentication changes are on the local `fix/verified-email-signup` branch
 
 **Result:** Demo data auto-deletes; real user records never get `expiresAt`.
 
+### 6. Same-Second Refresh Token Collision → Random jti + Hashed Rotation
+
+**Problem:** JWT `iat` has 1-second resolution, so logging in and refreshing within the same second generated identical tokens.
+
+**Solution:** Added a `crypto.randomUUID()` `jti` claim, stored SHA-256 token hashes, and verified with `crypto.timingSafeEqual`.
+
+**Result:** Integration tests confirm consecutive refreshes rotate tokens and reject reused cookies.
+
+### 7. PaaS Outbound SMTP Blocking → HTTPS Mailer Adapter
+
+**Problem:** Render Free blocks outbound SMTP ports (25/465/587 -> `ETIMEDOUT`), and Brevo enables API-key IP allowlisting by default (`401` from dynamic PaaS IPs); anti-enumeration responses hide delivery failures from the UI.
+
+**Solution:** Isolated email behind `mailer.js` using Node 22 native `fetch` to Brevo's v3 HTTPS API (port 443, 10 s timeout) with `mockTransport` in dev/test, and disabled API-key IP blocking.
+
+**Result:** Swapped providers without touching route controllers or breaking 227 server tests.
+
 ---
 
-## API Reference (28 Endpoints)
+## API Reference (31 Endpoints)
 
 | Group        | Endpoints                                                                                                      |
 | :----------- | :------------------------------------------------------------------------------------------------------------- |
@@ -289,10 +296,10 @@ These authentication changes are on the local `fix/verified-email-signup` branch
 ┌─────────────────────────────────────────────────────────────────┐
 │                     TEST SUMMARY                                │
 ├─────────────────────────────────────────────────────────────────┤
-│  Server: 202 tests │                                            │
-│  Client: 104 tests │                                            │
-│  Total:  306 tests │ 0 secret leaks (gitleaks)                  │
-│  App bundle: 111.86 kB JS │ 7.31 kB CSS (gzip)                  │
+│  Server: 227 tests (89.4% stmts | 77.8% branch | 92.5% funcs)  │
+│  Client: 112 tests                                              │
+│  Total:  339 tests | 0 secret leaks (gitleaks)                  │
+│  App bundle: 112.37 kB JS | 7.31 kB CSS (gzip)                  │
 │  Lazy shader: 294.42 kB JS (gzip)                              │
 └─────────────────────────────────────────────────────────────────┘
 ```
@@ -303,7 +310,7 @@ These authentication changes are on the local `fix/verified-email-signup` branch
 | `debtSimplifier.test.js`           | Mutual cancellation, transitive chains, partial settlements     |
 | `walletAndExpenses.test.js`        | Atomic transactions, concurrent operations (10 parallel)        |
 | `auth.test.js`                     | Token rotation, refresh reuse rejection, timing-safe comparison |
-| `groupsAndSettlements.test.js`     | Membership checks, settlement validation, optimistic locking    |
+| `groupsAndSettlements.test.js`     | Membership checks, settlement validation, concurrent write conflict |
 | `emailVerification.test.js`        | Token verify, single-use rejection, expiry, anti-enumeration    |
 | `oauth.test.js`                    | OAuth state/PKCE, verified emails, account collisions, linking  |
 | `memberRemoval.test.js`            | Safe removal (0 balance required), authorization                |
@@ -340,9 +347,9 @@ cd client && npm install && npm run dev
 **Run tests:**
 
 ```bash
-cd server && npm test                    # 202 tests
+cd server && npm test                    # 227 tests
 cd server && npm run test:coverage
-cd client && npm test                    # 104 tests
+cd client && npm test                    # 112 tests
 gitleaks detect --source . --verbose     # 0 leaks
 ```
 
@@ -369,7 +376,7 @@ Groups include: Pokhara Trip, Flatmates, Office Lunch Club, Remote Team Offsite 
 | Current Limitation        | Rationale                                  | Future Path                       |
 | :------------------------ | :----------------------------------------- | :-------------------------------- |
 | One session per user      | O(1) revocation with single hashed token   | Multi-device cap (5) + Redis      |
-| Balances computed on read | No drift; correct for <1000 expenses/group | Materialized snapshots            |
+| Balances computed on read | Not benchmarked beyond test dataset sizes | Materialized snapshots            |
 | In-memory rate limiting   | Works for single instance                  | Redis-backed for horizontal scale |
 | Free-tier cold starts     | 30-50s Render wake                         | Same Docker → always-on host      |
 
@@ -389,28 +396,3 @@ The [`v1` branch](https://github.com/Nittaany/CashDash/tree/v1) preserves the or
 ## License
 
 [MIT](LICENSE) © 2026 Satyam Chaudhary
-
----
-
-<details>
-<summary>Machine-readable metadata</summary>
-
-```yaml
-project: CashDash
-version: 2.0.0
-live_url: https://cash-dash-one.vercel.app
-stack:
-  frontend: React 19, Vite 6, Tailwind CSS 3
-  backend: Node 22, Express 5, Mongoose 8, Zod 4
-  database: MongoDB Atlas M0 (replica set)
-  auth: JWT + SHA-256 hashed refresh cookie (HttpOnly)
-tests:
- server: 202
- client: 104
- total: 306
-bundle_gzip: { app_js: 111.86kb, css: 7.31kb, lazy_shader_js: 294.42kb }
-endpoints: 28
-demo_data: { expenses: 25, groups: 10 }
-```
-
-</details>
