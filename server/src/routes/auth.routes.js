@@ -134,7 +134,7 @@ async function consumeEmailRequest(userId, countField, windowField) {
         }
       }
     }],
-    { new: true }
+    { returnDocument: "after", updatePipeline: true }
   );
 
   return user !== null;
@@ -511,7 +511,7 @@ router.patch("/me", authenticate, blockDemoUser, validate({ body: updateProfileS
     const user = await User.findByIdAndUpdate(
       req.user.userId,
       { $set: updates },
-      { new: true, runValidators: true }
+      { returnDocument: "after", runValidators: true }
     );
 
     if (!user) {
@@ -703,7 +703,7 @@ router.post(
         const updatedPending = await PendingRegistration.findOneAndUpdate(
           { _id: pending._id, expiresAt: { $gt: now } },
           { $set: { emailVerifyTokenHash, expiresAt: emailVerifyExpiresAt } },
-          { new: true }
+          { returnDocument: "after" }
         );
 
         if (updatedPending) {

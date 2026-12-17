@@ -78,7 +78,7 @@ router.post("/", authenticate, validate({ body: createExpenseSchema }), async (r
           walletBalanceMinor: { $gte: amountMinor }
         },
         { $inc: { walletBalanceMinor: -amountMinor } },
-        { session, new: true }
+        { session, returnDocument: "after" }
       );
 
       if (!user) {

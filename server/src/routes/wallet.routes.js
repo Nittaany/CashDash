@@ -70,7 +70,7 @@ router.post("/topup", authenticate, validate({ body: topupSchema }), async (req,
     const user = await User.findByIdAndUpdate(
       req.user.userId,
       { $inc: { walletBalanceMinor: amountMinor } },
-      { new: true }
+      { returnDocument: "after" }
     );
 
     if (!user) {

@@ -206,7 +206,7 @@ router.post("/:groupId/members", authenticate, validate({ body: addMemberSchema,
     const group = await Group.findByIdAndUpdate(
       groupId,
       { $addToSet: { members: userToAdd._id } },
-      { new: true }
+      { returnDocument: "after" }
     ).populate("members", "_id name email paymentHandle");
 
     res.json({ group });

@@ -128,7 +128,7 @@ flowchart TB
 | Layer        | Technologies                                                           |
 | :----------- | :--------------------------------------------------------------------- |
 | **Frontend** | React 19, Vite 6, Tailwind CSS 3, React Router 7, ShaderGradient/Three |
-| **Backend**  | Node 22, Express 5, Mongoose 8, Zod 4                                  |
+| **Backend**  | Node 22, Express 5, Mongoose 9, Zod 4                                  |
 | **Database** | MongoDB Atlas M0 (replica set for ACID transactions)                   |
 | **Auth**     | JWT (15min), HttpOnly refresh cookies (7d), Google/GitHub OAuth       |
 | **Email**    | Brevo v3 HTTPS API (Node 22 native fetch; mock transport in dev/test) |
